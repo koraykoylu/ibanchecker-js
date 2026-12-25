@@ -50,9 +50,9 @@ A call outside the key's plan gets `403` with `errorCode` `"PLAN_REQUIRED"`, whi
 
 A key whose email address has a verified account at [ibanchecker.cash/dashboard](https://ibanchecker.cash/dashboard) can try the methods its plan lacks, on any plan: `validateBulk()` with up to 10 IBANs per call, `lookupBic()`, and `extract()` with up to 5,000 characters per call. With the plan itself the limits are 100 IBANs per call and 50,000 characters per call. A trial call over the trial size gets `400`, raised as a `BadRequestError` with `errorCode` `"TOO_MANY_IBANS"` or `"TEXT_TOO_LONG"`.
 
-`validate()` and `lookupBic()` count one request each. `validateBulk()` counts one request per IBAN in the call, and `extract()` one per IBAN it finds, at least one per call. A call that costs more than the requests left this month gets `429` with `errorCode` `"QUOTA_EXCEEDED"`.
+`validate()` and `lookupBic()` count one request each. `validateBulk()` counts one request per IBAN in the call, and `extract()` one per IBAN it finds, at least one per call. A call that costs more than the requests left this month gets `429` with `errorCode` `"QUOTA_EXCEEDED"`. The monthly quota is shared by all keys of the same email address.
 
-`getFormat()` needs no key. Without one it is limited to 100 requests an hour per IP.
+`getFormat()` needs no key. It is limited to 100 requests an hour per IP, with or without one.
 
 ```ts
 const client = new IbanChecker("iban_your_api_key");
@@ -100,7 +100,7 @@ for (const result of batch.results) {
 
 ### Country format and BIC lookup
 
-`getFormat()` needs no API key (100 requests an hour per IP without one). `lookupBic()` needs a key on the Basic plan or above, or a key with a verified account to try it.
+`getFormat()` needs no API key (100 requests an hour per IP, with or without one). `lookupBic()` needs a key on the Basic plan or above, or a key with a verified account to try it.
 
 ```ts
 const format = await client.getFormat("DE");
@@ -137,12 +137,12 @@ if (result.bankLogo) {
 
 ## Error handling
 
-A malformed IBAN is **not** an exception: `validate()` resolves to a `ValidationResult` with `valid: false`. Rejections happen only for transport, authentication, plan, quota, and server-side problems.
+A malformed IBAN is **not** an exception: `validate()` resolves to a `ValidationResult` with `valid: false`. A method rejects when the API refuses the request (400, an empty `iban` included), the key (401) or the plan (403), when a country code or BIC is not found (404), when a limit is reached (429), and on server-side or transport problems.
 
 - `AuthenticationError` (401): the key is missing, invalid or inactive. Every method except `getFormat()` raises it when no key was given, `lookupBic()` included.
 - `APIError` (403): `errorCode` is `"PLAN_REQUIRED"` when the key's plan does not cover the method. `err.response.required_plan` is `"basic"` or `"growth"`, and `err.response.upgrade_url` points to the pricing page. The client has no separate class for `403`, so check `err.status` or `err.errorCode`. `APIError` also covers server-side errors (5xx).
 - `BadRequestError` (400): besides a malformed request, a trial call over the trial size gets this, with `errorCode` `"TOO_MANY_IBANS"` (bulk validation) or `"TEXT_TOO_LONG"` (extraction).
-- `RateLimitError` (429): `errorCode` is `"QUOTA_EXCEEDED"` when a key has used its monthly requests or a call costs more than the requests left (the count resets on the 1st of the month, UTC), or `"RATE_LIMIT_EXCEEDED"` when format lookups without a key pass 100 an hour from one IP. `err.response.retry_after` gives the seconds until the limit resets, and a quota error also carries `err.response.upgrade_url`.
+- `RateLimitError` (429): `errorCode` is `"QUOTA_EXCEEDED"` when the monthly quota, shared by all keys of the same email address, is used up or a call costs more than the requests left (the count resets on the 1st of the month, UTC), or `"RATE_LIMIT_EXCEEDED"` when format lookups, with or without a key, pass 100 an hour from one IP. `err.response.retry_after` gives the seconds until the limit resets, and a quota error also carries `err.response.upgrade_url`.
 
 ```ts
 import { APIError, AuthenticationError, NotFoundError, RateLimitError } from "@ibanchecker/client";

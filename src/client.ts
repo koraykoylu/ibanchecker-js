@@ -54,7 +54,9 @@ export interface IbanCheckerOptions {
  * https://ibanchecker.cash/dashboard can try the methods its plan lacks: bulk
  * validation up to 10 IBANs per call, BIC lookup, and extraction up to 5,000
  * characters per call. Get a free key at https://ibanchecker.cash/api-docs.
- * `getFormat` needs no key and is then limited to 100 requests an hour per IP.
+ * `getFormat` needs no key; it is limited to 100 requests an hour per IP, with
+ * or without one. The monthly quota is shared by all keys of the same email
+ * address.
  *
  * @example
  * ```ts
@@ -80,8 +82,9 @@ export class IbanChecker {
 
   /** Validate a single IBAN. Needs an API key on any plan, including a free
    * key; counts one request. Returns a result with `valid: false` for a
-   * malformed IBAN (this is not an error); it rejects only on transport, auth,
-   * quota, or server problems. */
+   * malformed IBAN (this is not an error); it rejects on a bad request
+   * such as an empty string (HTTP 400), and on auth, quota, server or transport
+   * problems. */
   async validate(iban: string): Promise<ValidationResult> {
     const data = await this.request("POST", "/validate", { iban });
     return validationResultFromApi(data);
@@ -107,8 +110,8 @@ export class IbanChecker {
   }
 
   /** Return the IBAN format specification for an ISO 3166-1 alpha-2 country
-   * code (e.g. `"DE"`). The only method that needs no API key; without one it
-   * is limited to 100 requests an hour per IP. */
+   * code (e.g. `"DE"`). The only method that needs no API key; it is limited to
+   * 100 requests an hour per IP, with or without one. */
   async getFormat(country: string): Promise<FormatSpec> {
     const data = await this.request("GET", `/formats/${country.toLowerCase()}`);
     return formatSpecFromApi(data);

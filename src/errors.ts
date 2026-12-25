@@ -34,10 +34,10 @@ export class AuthenticationError extends IbanCheckerError {}
 /** The requested country code or BIC was not found (HTTP 404). */
 export class NotFoundError extends IbanCheckerError {}
 
-/** A limit was exceeded (HTTP 429): the key's monthly quota
- * (`errorCode` `"QUOTA_EXCEEDED"`, also when one call costs more than the
- * requests left this month) or, for country format lookups without a key, the
- * hourly per-IP limit (`"RATE_LIMIT_EXCEEDED"`). */
+/** A limit was exceeded (HTTP 429): the monthly quota, shared by all keys of
+ * the same email address (`errorCode` `"QUOTA_EXCEEDED"`, also when one call
+ * costs more than the requests left this month) or, for country format lookups
+ * with or without a key, the hourly per-IP limit (`"RATE_LIMIT_EXCEEDED"`). */
 export class RateLimitError extends IbanCheckerError {}
 
 /** An unexpected server-side error (HTTP 5xx), or any other status without a
