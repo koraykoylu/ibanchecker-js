@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
 import {
   IbanChecker,
   BadRequestError,
@@ -7,6 +8,7 @@ import {
   NotFoundError,
   RateLimitError,
   APIError,
+  FetchTransport,
 } from "../dist/index.js";
 
 /** A Transport that returns pre-programmed responses instead of hitting the
@@ -201,4 +203,149 @@ test("validate() and lookupBic() map bank_logo, and a missing logo is null", asy
   assert.equal((await client.validate("X")).bankLogo, null);
   client = new IbanChecker(undefined, { transport: new MockTransport(200, { valid: true, iban: "X" }) });
   assert.equal((await client.validate("X")).bankLogo, null);
+});
+
+const MERGED = {
+  valid: true,
+  iban: "ES0200750418150200051332",
+  payment_check: {
+    bank_status: "merged",
+    bank_code_withdrawn: false,
+    warnings: [
+      {
+        code: "BANK_MERGED",
+        message: "Banco Popular was absorbed by Banco Santander.",
+        successor: "Banco Santander",
+        source: "https://www.santander.com/",
+      },
+    ],
+  },
+  schemes: { sct: null, sct_inst: null, sdd_core: null, sdd_b2b: null, vop: null },
+};
+
+test("paymentCheck and schemes are mapped, and unknown stays apart from false", async () => {
+  let client = new IbanChecker(undefined, { transport: new MockTransport(200, MERGED) });
+  const result = await client.validate("ES02");
+  assert.equal(result.paymentCheck.bankStatus, "merged");
+  assert.equal(result.paymentCheck.bankCodeWithdrawn, false);
+  assert.equal(result.paymentCheck.warnings.length, 1);
+  assert.equal(result.paymentCheck.warnings[0].code, "BANK_MERGED");
+  assert.equal(result.paymentCheck.warnings[0].successor, "Banco Santander");
+  assert.equal(result.schemes.sct, null);
+
+  const schemes = { sct: true, sct_inst: false };
+  client = new IbanChecker(undefined, { transport: new MockTransport(200, { valid: true, iban: "X", schemes }) });
+  const other = await client.validate("X");
+  assert.deepEqual([other.schemes.sct, other.schemes.sctInst, other.schemes.vop], [true, false, null]);
+});
+
+test("paymentCheck and schemes are null below their plan", async () => {
+  for (const body of [{}, { payment_check: null, schemes: null }]) {
+    const client = new IbanChecker(undefined, { transport: new MockTransport(200, { valid: true, iban: "X", ...body }) });
+    const result = await client.validate("X");
+    assert.equal(result.paymentCheck, null);
+    assert.equal(result.schemes, null);
+  }
+});
+
+test("validateBulk() sends an idempotency key only when given", async () => {
+  const transport = new MockTransport(200, { count: 1, valid_count: 1, invalid_count: 0, results: [MERGED] });
+  const client = new IbanChecker(undefined, { transport });
+  const batch = await client.validateBulk(["ES02"], { idempotencyKey: "0f8fad5b-d9cb-469f-a165-70867728950e" });
+  assert.equal(transport.calls[0].headers["Idempotency-Key"], "0f8fad5b-d9cb-469f-a165-70867728950e");
+  assert.equal(batch.results[0].paymentCheck.warnings[0].code, "BANK_MERGED");
+  await client.validateBulk(["ES02"]);
+  assert.equal("Idempotency-Key" in transport.calls[1].headers, false);
+});
+
+test("lookupBic() maps the register fields", async () => {
+  const transport = new MockTransport(200, {
+    bic: "HYVEDEMM",
+    address: "Arabellastraße 12",
+    postal_code: "81925",
+    schemes: { sct: true, sct_inst: true, sdd_core: true, sdd_b2b: true, vop: true },
+    lei: "2ZCNRR8UK83OBTEK2170",
+    lei_lapsed_since: null,
+    registered_office: {
+      address: "Arabellastr. 12, 81925 München",
+      postal_code: "81925",
+      city: "München",
+      country_code: "DE",
+      source: "gleif",
+    },
+    parent_company: {
+      name: "UniCredit S.p.A.",
+      legal_name: null,
+      country_code: "IT",
+      country_name: "Italy",
+      lei: "549300TRUWO2CD2G5692",
+    },
+  });
+  const bank = await new IbanChecker(undefined, { transport }).lookupBic("HYVEDEMM");
+  assert.equal(bank.schemes.vop, true);
+  assert.equal(bank.postalCode, "81925");
+  assert.equal(bank.registeredOffice.city, "München");
+  assert.equal(bank.parentCompany.name, "UniCredit S.p.A.");
+  assert.equal(bank.leiLapsedSince, null);
+});
+
+const PNG = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff, 0xfe, 0x80]);
+
+test("paymentQr() returns a PNG byte for byte through the default transport", async (t) => {
+  const seen = [];
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk) => (body += chunk));
+    req.on("end", () => {
+      seen.push({ method: req.method, url: req.url, headers: req.headers, body: JSON.parse(body) });
+      res.writeHead(200, { "Content-Type": "image/png" });
+      res.end(PNG);
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const client = new IbanChecker("iban_test", {
+    baseUrl: `http://127.0.0.1:${server.address().port}`,
+    transport: new FetchTransport(5_000),
+  });
+  const image = await client.paymentQr({
+    iban: "DE89370400440532013000",
+    name: "Example GmbH",
+    amount: "49.90",
+    structuredReference: "RF18539007547034",
+    format: "png",
+    size: 512,
+  });
+  assert.deepEqual(image, PNG);
+  assert.equal(seen[0].method, "POST");
+  assert.equal(seen[0].url, "/qr");
+  assert.equal(seen[0].headers.authorization, "Bearer iban_test");
+  assert.deepEqual(seen[0].body, {
+    iban: "DE89370400440532013000",
+    name: "Example GmbH",
+    amount: "49.90",
+    format: "png",
+    size: 512,
+    structured_reference: "RF18539007547034",
+  });
+});
+
+test("paymentQr() reads an SVG from a transport without bytes, and refuses a PNG", async () => {
+  const transport = { send: async () => ({ status: 200, body: "<svg/>" }) };
+  const client = new IbanChecker(undefined, { transport });
+  const image = await client.paymentQr({ iban: "DE89370400440532013000", name: "Example GmbH" });
+  assert.equal(new TextDecoder().decode(image), "<svg/>");
+  await assert.rejects(
+    () => client.paymentQr({ iban: "DE89370400440532013000", name: "Example GmbH", format: "png" }),
+    /bytes/,
+  );
+});
+
+test("a refused QR field is named", async () => {
+  const transport = new MockTransport(400, { error: "Too large.", error_code: "INVALID_QR_FIELD", field: "amount" });
+  const client = new IbanChecker(undefined, { transport });
+  await assert.rejects(
+    () => client.paymentQr({ iban: "DE89370400440532013000", name: "Example GmbH", amount: 1e12 }),
+    (err) => err instanceof BadRequestError && err.errorCode === "INVALID_QR_FIELD" && err.response.field === "amount",
+  );
 });

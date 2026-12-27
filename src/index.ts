@@ -6,8 +6,14 @@
  */
 
 export { VERSION } from "./version.js";
-export { IbanChecker, DEFAULT_BASE_URL, type IbanCheckerOptions } from "./client.js";
-export { type Transport, FetchTransport } from "./transport.js";
+export {
+  IbanChecker,
+  DEFAULT_BASE_URL,
+  type IbanCheckerOptions,
+  type BulkOptions,
+  type PaymentQrInput,
+} from "./client.js";
+export { type Transport, type TransportResponse, FetchTransport } from "./transport.js";
 export {
   IbanCheckerError,
   BadRequestError,
@@ -23,4 +29,10 @@ export {
   type BbanField,
   type BankRecord,
   type BankLogo,
+  type PaymentCheck,
+  type PaymentWarning,
+  type PaymentWarningCode,
+  type SchemeParticipation,
+  type RegisteredOffice,
+  type ParentCompany,
 } from "./models.js";

@@ -24,6 +24,55 @@ export interface BankLogo {
   raw: Record<string, unknown>;
 }
 
+export type PaymentWarningCode =
+  | "BANK_MERGED"
+  | "BANK_CLOSED"
+  | "BANK_CODE_WITHDRAWN"
+  | "BANK_NOTICE"
+  | "SORT_CODE_MISMATCH"
+  | "NATIONAL_CHECK_FAILED";
+
+/** One thing to read before paying the account. */
+export interface PaymentWarning {
+  code: PaymentWarningCode;
+  message: string;
+  /** The bank that took over, where one is held. */
+  successor: string | null;
+  /** The address the notice comes from, where one is held. */
+  source: string | null;
+  raw: Record<string, unknown>;
+}
+
+/** The bank's standing and the warnings a payer should read. None of it
+ * changes `valid`, and it does not say whether the account exists or whose it
+ * is. */
+export interface PaymentCheck {
+  /** `null` when no bank is held for the code. */
+  bankStatus: "active" | "merged" | "closed" | null;
+  /** `true` when the national register has withdrawn the bank code while the
+   * institution goes on. */
+  bankCodeWithdrawn: boolean | null;
+  warnings: PaymentWarning[];
+  raw: Record<string, unknown>;
+}
+
+/** The bank's place in the EPC registers on the day of the call. A flag is
+ * `null` when it is not known, and all five are `null` for a bank that has
+ * closed or merged. */
+export interface SchemeParticipation {
+  /** SEPA Credit Transfer. */
+  sct: boolean | null;
+  /** SEPA Instant Credit Transfer. */
+  sctInst: boolean | null;
+  /** SEPA Direct Debit Core. */
+  sddCore: boolean | null;
+  /** SEPA Direct Debit B2B. */
+  sddB2b: boolean | null;
+  /** Verification of Payee, as a responding bank that is ready for operations. */
+  vop: boolean | null;
+  raw: Record<string, unknown>;
+}
+
 /** Result of validating one IBAN.
  *
  * `valid` is the primary flag. When it is `false`, only `iban`, `formatted`,
@@ -57,6 +106,12 @@ export interface ValidationResult {
   transferType?: string | null;
   sepa?: boolean | null;
   flag?: string | null;
+  /** What to read before paying the account. Basic plan and above; `null`
+   * below it, on trial calls and on an invalid IBAN. */
+  paymentCheck?: PaymentCheck | null;
+  /** Starter plan and above; `null` below it, on trial calls, on an invalid
+   * IBAN and when the bank is not in the directory. */
+  schemes?: SchemeParticipation | null;
   error?: string;
   errorCode?: string;
   /** The untouched response body. */
@@ -88,6 +143,29 @@ export interface FormatSpec {
   raw: Record<string, unknown>;
 }
 
+/** The registered office as a public register gives it. For a foreign bank's
+ * branch it can be the bank's office abroad. */
+export interface RegisteredOffice {
+  /** The whole address on one line. */
+  address: string;
+  postalCode: string | null;
+  city: string | null;
+  countryCode: string;
+  /** `gleif`, or `giava` for Banca d'Italia's register. */
+  source: "gleif" | "giava";
+  raw: Record<string, unknown>;
+}
+
+/** The group a bank belongs to. */
+export interface ParentCompany {
+  name: string;
+  legalName: string | null;
+  countryCode: string;
+  countryName: string;
+  lei: string | null;
+  raw: Record<string, unknown>;
+}
+
 /** Bank identification for a SWIFT/BIC code. */
 export interface BankRecord {
   bic?: string;
@@ -104,6 +182,17 @@ export interface BankRecord {
   sepa?: boolean | null;
   type?: string | null;
   status?: string | null;
+  address?: string | null;
+  postalCode?: string | null;
+  schemes?: SchemeParticipation | null;
+  /** The Legal Entity Identifier GLEIF maps to the BIC. */
+  lei?: string | null;
+  /** The date a lapsed LEI registration fell due, as `YYYY-MM-DD`. */
+  leiLapsedSince?: string | null;
+  registeredOffice?: RegisteredOffice | null;
+  /** `null` when no parent is held, which does not mean the bank is
+   * independent. */
+  parentCompany?: ParentCompany | null;
   raw: Record<string, unknown>;
 }
 
@@ -124,6 +213,60 @@ function bankLogoFromApi(data: any): BankLogo | null {
     onDark: data.on_dark,
     darkNeedsLightBacking: Boolean(data.dark_needs_light_backing),
     format: data.format,
+    raw: data,
+  };
+}
+
+function paymentCheckFromApi(data: any): PaymentCheck | null {
+  if (!data || typeof data !== "object") return null;
+  return {
+    bankStatus: data.bank_status ?? null,
+    bankCodeWithdrawn: data.bank_code_withdrawn ?? null,
+    warnings: Array.isArray(data.warnings)
+      ? data.warnings.map((w: any) => ({
+          code: w.code,
+          message: w.message,
+          successor: w.successor ?? null,
+          source: w.source ?? null,
+          raw: w,
+        }))
+      : [],
+    raw: data,
+  };
+}
+
+function schemesFromApi(data: any): SchemeParticipation | null {
+  if (!data || typeof data !== "object") return null;
+  return {
+    sct: data.sct ?? null,
+    sctInst: data.sct_inst ?? null,
+    sddCore: data.sdd_core ?? null,
+    sddB2b: data.sdd_b2b ?? null,
+    vop: data.vop ?? null,
+    raw: data,
+  };
+}
+
+function registeredOfficeFromApi(data: any): RegisteredOffice | null {
+  if (!data || typeof data !== "object") return null;
+  return {
+    address: data.address,
+    postalCode: data.postal_code ?? null,
+    city: data.city ?? null,
+    countryCode: data.country_code,
+    source: data.source,
+    raw: data,
+  };
+}
+
+function parentCompanyFromApi(data: any): ParentCompany | null {
+  if (!data || typeof data !== "object") return null;
+  return {
+    name: data.name,
+    legalName: data.legal_name ?? null,
+    countryCode: data.country_code,
+    countryName: data.country_name,
+    lei: data.lei ?? null,
     raw: data,
   };
 }
@@ -151,6 +294,8 @@ export function validationResultFromApi(data: any): ValidationResult {
     transferType: data.transfer_type ?? null,
     sepa: data.sepa ?? null,
     flag: data.flag ?? null,
+    paymentCheck: paymentCheckFromApi(data.payment_check),
+    schemes: schemesFromApi(data.schemes),
     error: data.error,
     errorCode: data.error_code,
     raw: data,
@@ -199,6 +344,13 @@ export function bankRecordFromApi(data: any): BankRecord {
     sepa: data.sepa ?? null,
     type: data.type ?? null,
     status: data.status ?? null,
+    address: data.address ?? null,
+    postalCode: data.postal_code ?? null,
+    schemes: schemesFromApi(data.schemes),
+    lei: data.lei ?? null,
+    leiLapsedSince: data.lei_lapsed_since ?? null,
+    registeredOffice: registeredOfficeFromApi(data.registered_office),
+    parentCompany: parentCompanyFromApi(data.parent_company),
     raw: data,
   };
 }

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.0
+
+- `paymentCheck` on `ValidationResult` (Basic plan and above): the bank's status, whether its code has been withdrawn, and the warnings to read before paying the account, each with its source where one is held
+- `schemes` on `ValidationResult` (Starter plan and above) and on `BankRecord`: the bank's place in the EPC registers for SCT, SCT Inst, SDD Core, SDD B2B and Verification of Payee
+- `paymentQr()`: the EPC payment QR code (GiroCode) for a SEPA account, as an SVG or PNG image
+- `validateBulk()` takes an `idempotencyKey`, so a call that timed out can be sent again without being charged twice
+- `address`, `postalCode`, `lei`, `leiLapsedSince`, `registeredOffice` and `parentCompany` on `BankRecord`
+- A `Transport` can return the body as `bytes` beside the text. Existing transports keep working; only a PNG from `paymentQr()` needs it
+- One bulk call takes 500 IBANs on the Basic plan, 2,500 on Starter and 10,000 on Growth and Enterprise. The limit is the API's, so earlier versions of this client have it too
+
 ## 0.2.1
 
 Documentation only; the client's behaviour is unchanged.

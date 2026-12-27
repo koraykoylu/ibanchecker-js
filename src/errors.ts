@@ -20,9 +20,11 @@ export class IbanCheckerError extends Error {
   }
 }
 
-/** The request was malformed (HTTP 400). A trial call over the trial size
- * also gets this: `errorCode` `"TOO_MANY_IBANS"` for bulk validation over 10
- * IBANs, `"TEXT_TOO_LONG"` for extraction over 5,000 characters. */
+/** The request was malformed (HTTP 400). `errorCode` is `"TOO_MANY_IBANS"` for
+ * a bulk call over the size the plan or the trial takes, `"TEXT_TOO_LONG"` for
+ * an extraction that is too long, `"INVALID_IDEMPOTENCY_KEY"` for a key of the
+ * wrong shape, and `"INVALID_QR_FIELD"` for a payment QR code that cannot be
+ * drawn (`response.field` names the field). */
 export class BadRequestError extends IbanCheckerError {}
 
 /** The API key is missing, invalid, or inactive (HTTP 401). Validation, bulk

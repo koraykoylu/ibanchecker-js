@@ -2,7 +2,7 @@
 
 Official JavaScript/TypeScript client for the [ibanchecker.cash](https://ibanchecker.cash) IBAN validation API.
 
-Validate IBANs across 92 countries, validate up to 100 IBANs per request, extract IBANs from free text, look up country format specifications, and resolve SWIFT/BIC codes. No IBAN data is stored or logged; all validation runs in memory at the edge.
+Validate IBANs across 92 countries, one at a time or up to 10,000 in one request, see what to read before you pay an account, extract IBANs from free text, look up country format specifications, resolve SWIFT/BIC codes, and draw payment QR codes. No IBAN data is stored or logged; all validation runs in memory at the edge.
 
 ## Install
 
@@ -43,14 +43,16 @@ Every method except `getFormat()` needs an API key, `lookupBic()` included. With
 What a key can call follows its plan:
 
 - A free key covers `validate()` only, with 100 requests a month.
-- `validateBulk()` and `lookupBic()` need the Basic plan or above (Basic, Starter, Growth, Enterprise).
+- `validateBulk()`, `lookupBic()` and `paymentQr()` need the Basic plan or above (Basic, Starter, Growth, Enterprise).
+- One bulk call takes 500 IBANs on Basic, 2,500 on Starter and 10,000 on Growth and Enterprise.
+- `paymentCheck` on a result is filled from the Basic plan, `schemes` from the Starter plan.
 - `extract()` needs the Growth plan or above (Growth, Enterprise).
 
 A call outside the key's plan gets `403` with `errorCode` `"PLAN_REQUIRED"`, which the client raises as an `APIError` (see [Error handling](#error-handling)).
 
-A key whose email address has a verified account at [ibanchecker.cash/dashboard](https://ibanchecker.cash/dashboard) can try the methods its plan lacks, on any plan: `validateBulk()` with up to 10 IBANs per call, `lookupBic()`, and `extract()` with up to 5,000 characters per call. With the plan itself the limits are 100 IBANs per call and 50,000 characters per call. A trial call over the trial size gets `400`, raised as a `BadRequestError` with `errorCode` `"TOO_MANY_IBANS"` or `"TEXT_TOO_LONG"`.
+A key whose email address has a verified account at [ibanchecker.cash/dashboard](https://ibanchecker.cash/dashboard) can try the methods its plan lacks, on any plan: `validateBulk()` with up to 10 IBANs per call, `lookupBic()`, `paymentQr()`, and `extract()` with up to 5,000 characters per call (50,000 on a plan that includes it). A call over the size the plan or the trial takes gets `400`, raised as a `BadRequestError` with `errorCode` `"TOO_MANY_IBANS"` or `"TEXT_TOO_LONG"`.
 
-`validate()` and `lookupBic()` count one request each. `validateBulk()` counts one request per IBAN in the call, and `extract()` one per IBAN it finds, at least one per call. A call that costs more than the requests left this month gets `429` with `errorCode` `"QUOTA_EXCEEDED"`. The monthly quota is shared by all keys of the same email address.
+`validate()`, `lookupBic()` and `paymentQr()` count one request each. `validateBulk()` counts one request per IBAN in the call, and `extract()` one per IBAN it finds, at least one per call. A call that costs more than the requests left this month gets `429` with `errorCode` `"QUOTA_EXCEEDED"`. The monthly quota is shared by all keys of the same email address.
 
 `getFormat()` needs no key. It is limited to 100 requests an hour per IP, with or without one.
 
@@ -66,10 +68,11 @@ const formats = new IbanChecker();
 | Method | Description | API key |
 | --- | --- | --- |
 | `validate(iban: string)` | Validate a single IBAN. Returns a `ValidationResult`. | Required, any plan |
-| `validateBulk(ibans: string[])` | Validate up to 100 IBANs. Returns a `BatchResult`. | Required, Basic or above |
+| `validateBulk(ibans: string[], options?)` | Validate a list: 500 IBANs on Basic, 2,500 on Starter, 10,000 on Growth and Enterprise. Returns a `BatchResult`. | Required, Basic or above |
 | `extract(text: string)` | Find and validate IBANs in free text (up to 50,000 chars). Returns a `BatchResult`. | Required, Growth or above |
 | `getFormat(country: string)` | IBAN format spec for an ISO country code. Returns a `FormatSpec`. | Not needed |
 | `lookupBic(bic: string)` | Resolve an 8 or 11 character BIC. Returns a `BankRecord`. | Required, Basic or above |
+| `paymentQr(input: PaymentQrInput)` | Draw the EPC payment QR code for a SEPA account. Returns the image as a `Uint8Array`. | Required, Basic or above |
 
 ### Bulk validation
 
@@ -87,6 +90,60 @@ for (const result of batch.results) {
   console.log(result.iban, result.valid ? "ok" : "bad");
 }
 ```
+
+A call that timed out may still have been charged. Send an idempotency key with it, and the same key with the same list is answered again within 24 hours without using more requests. The key is 16 to 128 visible ASCII characters, a UUID for example. The default timeout is 10 seconds; give the client a longer one for a list of thousands.
+
+```ts
+const client = new IbanChecker("iban_your_api_key", { timeoutMs: 60_000 });
+const idempotencyKey = crypto.randomUUID(); // keep it with the list until you have the answer
+const batch = await client.validateBulk(ibans, { idempotencyKey });
+```
+
+### Payment check
+
+`result.paymentCheck` holds what to read before you pay a valid IBAN: `bankStatus` (`"active"`, `"merged"`, `"closed"`, or `null` when no bank is held for the code), `bankCodeWithdrawn`, and `warnings`. A warning has a `code` (`BANK_MERGED`, `BANK_CLOSED`, `BANK_CODE_WITHDRAWN`, `BANK_NOTICE`, `SORT_CODE_MISMATCH`, `NATIONAL_CHECK_FAILED`), a `message`, and, where one is held, the bank's `successor` and the `source` of the notice.
+
+None of it changes `valid`, and it does not say whether the account exists or whose it is. It comes with the Basic plan and above; below it, on trial calls and on an invalid IBAN it is `null`.
+
+```ts
+const result = await client.validate("ES0200750418150200051332");
+for (const w of result.paymentCheck?.warnings ?? []) {
+  console.log(w.code, w.message); // BANK_MERGED Banco Popular was absorbed by ...
+  console.log(w.successor, w.source); // Banco Santander https://www.santander.com/...
+}
+```
+
+### Payment schemes
+
+`result.schemes` tells whether the bank takes part in SEPA Credit Transfer (`sct`), SEPA Instant (`sctInst`), the two direct debit schemes (`sddCore`, `sddB2b`) and Verification of Payee (`vop`), as the EPC registers stand on the day of the call. Each is `true`, `false` or `null` when it is not known; all five are `null` for a bank that has closed or merged.
+
+It comes with the Starter plan and above; below it, on trial calls and when the bank is not in the directory it is `null`. `lookupBic()` returns the same `schemes` from the Basic plan.
+
+```ts
+if (result.schemes?.sctInst) {
+  console.log("The bank takes instant payments");
+}
+```
+
+### Payment QR code
+
+`paymentQr()` draws the EPC payment QR code, also called GiroCode, that banking apps read to fill in a SEPA transfer. It returns the bytes of the image, an SVG or a PNG.
+
+```ts
+import { writeFile } from "node:fs/promises";
+
+const png = await client.paymentQr({
+  iban: "DE89370400440532013000",
+  name: "Example GmbH", // the beneficiary
+  amount: "49.90", // euros
+  reference: "Invoice 2026-118",
+  format: "png", // "svg" by default
+  size: 512, // pixels, 128 to 2048
+});
+await writeFile("invoice.png", png);
+```
+
+A code carries `reference` (free text) or `structuredReference` (ISO 11649, `RF...`), not both. `bic`, `purpose` and `info` are optional. A field that cannot go into the code rejects with a `BadRequestError` whose `errorCode` is `"INVALID_QR_FIELD"` and whose `response.field` names the field, and uses no request. Nothing is stored.
 
 ### Extract from text
 
@@ -141,7 +198,7 @@ A malformed IBAN is **not** an exception: `validate()` resolves to a `Validation
 
 - `AuthenticationError` (401): the key is missing, invalid or inactive. Every method except `getFormat()` raises it when no key was given, `lookupBic()` included.
 - `APIError` (403): `errorCode` is `"PLAN_REQUIRED"` when the key's plan does not cover the method. `err.response.required_plan` is `"basic"` or `"growth"`, and `err.response.upgrade_url` points to the pricing page. The client has no separate class for `403`, so check `err.status` or `err.errorCode`. `APIError` also covers server-side errors (5xx).
-- `BadRequestError` (400): besides a malformed request, a trial call over the trial size gets this, with `errorCode` `"TOO_MANY_IBANS"` (bulk validation) or `"TEXT_TOO_LONG"` (extraction).
+- `BadRequestError` (400): besides a malformed request, a call over the size the plan or the trial takes gets this, with `errorCode` `"TOO_MANY_IBANS"` (bulk validation) or `"TEXT_TOO_LONG"` (extraction), as do an idempotency key of the wrong shape (`"INVALID_IDEMPOTENCY_KEY"`) and a payment QR code that cannot be drawn (`"INVALID_QR_FIELD"`).
 - `RateLimitError` (429): `errorCode` is `"QUOTA_EXCEEDED"` when the monthly quota, shared by all keys of the same email address, is used up or a call costs more than the requests left (the count resets on the 1st of the month, UTC), or `"RATE_LIMIT_EXCEEDED"` when format lookups, with or without a key, pass 100 an hour from one IP. `err.response.retry_after` gives the seconds until the limit resets, and a quota error also carries `err.response.upgrade_url`.
 
 ```ts
@@ -175,7 +232,8 @@ import { IbanChecker, type Transport } from "@ibanchecker/client";
 
 const myTransport: Transport = {
   async send(method, url, headers, body) {
-    // ... return { status: number, body: string }
+    // ... return { status: number, body: string, bytes?: Uint8Array }
+    // `bytes` is the undecoded body; only a PNG from paymentQr() needs it
   },
 };
 
